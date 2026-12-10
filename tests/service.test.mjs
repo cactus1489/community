@@ -3,17 +3,18 @@ import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import {handleChat} from '../lib/chat-service.mjs';
+import {runAutomaticReply} from '../lib/automatic-reply.mjs';
 const KEY='AIza'+'a'.repeat(32);
 function fixture(){
- const sql=new DatabaseSync(':memory:');sql.exec(readFileSync(new URL('../drizzle/0000_chat.sql',import.meta.url),'utf8').replaceAll('--> statement-breakpoint',''));
+ const sql=new DatabaseSync(':memory:');for(const file of ['0000_chat.sql','0001_group_chat.sql'])sql.exec(readFileSync(new URL('../drizzle/'+file,import.meta.url),'utf8').replaceAll('--> statement-breakpoint',''));
  const wrap=(query,args=[])=>({bind(...a){return wrap(query,a)},async first(){return sql.prepare(query).get(...args)||null},async all(){return {results:sql.prepare(query).all(...args)}},async run(){const r=sql.prepare(query).run(...args);return {meta:{changes:Number(r.changes)}}}});
  const DB={prepare:query=>wrap(query),async batch(items){sql.exec('BEGIN');try{const r=[];for(const item of items)r.push(await item.run());sql.exec('COMMIT');return r}catch(e){sql.exec('ROLLBACK');throw e}}};
  const env={DB,OWNER_SETUP_TOKEN:'test-owner-secret',CONFIG_ENCRYPTION_KEY:'test-encryption-secret'};
- async function call(path,data,cookie,owner){
+ async function call(path,data,cookie,owner,execution){
   const req=new Request('https://chat.test/api/'+path,{method:data===undefined?'GET':'POST',headers:{'Content-Type':'application/json',Origin:'https://chat.test',...(cookie?{Cookie:cookie}:{}),...(owner?{Authorization:'Bearer '+owner}:{})},...(data===undefined?{}:{body:JSON.stringify(data)})});
-  const res=await handleChat(req,env,path);return {status:res.status,body:await res.json(),cookie:res.headers.get('set-cookie')?.split(';')[0]};
+  const res=await handleChat(req,env,path.split('?')[0],execution);return {status:res.status,body:await res.json(),cookie:res.headers.get('set-cookie')?.split(';')[0]};
  }
- async function room(){const r=await call('setup',{title:'테스트 방',password:'password123',key:KEY,freeConfirmed:true},null,'test-owner-secret');assert.equal(r.status,200);return r.body.room}
+ async function room(maxMembers=2){const r=await call('setup',{title:'테스트 방',password:'password123',key:KEY,freeConfirmed:true,maxMembers},null,'test-owner-secret');assert.equal(r.status,200);return r.body.room}
  async function join(id,nick='나'){const r=await call('rooms/'+id+'/join',{nickname:nick,password:'password123'});assert.equal(r.status,200);return r.cookie}
  return {sql,env,call,room,join};
 }
@@ -76,5 +77,123 @@ test('password-authenticated nickname recovery releases a lost session and prese
  assert.equal(recovery.status,200);assert.notEqual(recovery.cookie,old);
  assert.equal((await f.call(path,undefined,old)).status,401);
  const state=await f.call(path,undefined,recovery.cookie);assert.equal(state.status,200);assert.equal(state.body.messages[0].mine,true);
+});
+
+
+test('room creation accepts a chosen capacity up to six and rejects invalid limits',async()=>{
+ const f=fixture();
+ for(const limit of [1,7,2.5,'6']){
+  const r=await f.call('setup',{title:'방',password:'password123',key:KEY,freeConfirmed:true,maxMembers:limit},null,'test-owner-secret');
+  assert.equal(r.status,400);
+ }
+ const id=await f.room(6);
+ const cookies=[];
+ for(let i=0;i<6;i++)cookies.push(await f.join(id,'사람'+i));
+ const full=await f.call('rooms/'+id+'/join',{nickname:'일곱째',password:'password123'});
+ assert.equal(full.status,409);
+ const r=await f.call('rooms/'+id,undefined,cookies[0]);assert.equal(r.body.maxMembers,6);assert.equal(r.body.members.length,6);
+});
+test('saved message is returned with its client ID for immediate acknowledgement',async()=>{
+ const f=fixture(),id=await f.room(),cookie=await f.join(id),path='rooms/'+id;
+ const result=await f.call(path+'/messages',{text:'바로 보여 줘',clientId:'instant-message'},cookie);
+ assert.equal(result.status,200);assert.equal(result.body.message.text,'바로 보여 줘');assert.equal(result.body.message.client_id,'instant-message');assert.equal(result.body.message.mine,true);
+ const again=await f.call(path+'/messages',{text:'바로 보여 줘',clientId:'instant-message'},cookie);
+ assert.equal(again.body.message.id,result.body.message.id);
+});
+test('automatic participation merges a burst and does not answer the same conversation twice',async()=>{
+ const f=fixture(),id=await f.room(),a=await f.join(id),b=await f.join(id,'친구'),path='rooms/'+id;
+ await f.call(path+'/messages',{text:'주말에 뭐 할까?',clientId:'auto-one'},a);
+ await f.call(path+'/messages',{text:'캠핑 어때?',clientId:'auto-two'},b);
+ let calls=0;
+ const fetcher=async(url,init)=>{calls++;const body=JSON.parse(init.body);assert.equal(body.contents.length,2);return Response.json({candidates:[{content:{parts:[{text:'캠핑 좋다. 난 밤에 불멍하는 시간이 제일 기대돼.'}]}}]})};
+ await Promise.all([runAutomaticReply(f.env,id,{sleep:async()=>{},fetcher}),runAutomaticReply(f.env,id,{sleep:async()=>{},fetcher})]);
+ await runAutomaticReply(f.env,id,{sleep:async()=>{},fetcher});
+ assert.equal(calls,1);
+ const r=await f.call(path,undefined,a);assert.equal(r.body.messages.length,3);assert.equal(r.body.aiBusy,false);
+});
+test('automatic AI failure is visible without losing or delaying human chat',async()=>{
+ const f=fixture(),id=await f.room(),cookie=await f.join(id),path='rooms/'+id;
+ await f.call(path+'/messages',{text:'얘기하자',clientId:'auto-quota'},cookie);
+ await runAutomaticReply(f.env,id,{sleep:async()=>{},fetcher:async()=>Response.json({error:{}},{status:429})});
+ const r=await f.call(path,undefined,cookie);assert.equal(r.body.messages[0].text,'얘기하자');assert.equal(r.body.aiPaused,true);assert.ok(r.body.aiNotice);assert.equal(r.body.aiBusy,false);
+});
+test('message schedules AI with waitUntil and returns before generation finishes',async()=>{
+ const f=fixture(),id=await f.room(),cookie=await f.join(id),jobs=[],path='rooms/'+id;
+ const original=globalThis.fetch;let calls=0;
+ globalThis.fetch=async()=>{calls++;return Response.json({candidates:[{content:{parts:[{text:'함께 얘기하자.'}]}}]})};
+ try{
+  const result=await f.call(path+'/messages',{text:'다들 오늘 어땠어?',clientId:'background-message'},cookie,undefined,{waitUntil:p=>jobs.push(p)});
+  assert.equal(result.status,200);assert.equal(result.body.message.text,'다들 오늘 어땠어?');assert.equal(jobs.length,1);
+  await Promise.all(jobs);assert.equal(calls,1);
+ }finally{globalThis.fetch=original}
+});
+
+test('human messages arriving during an AI reply remain pending for the next shared turn',async()=>{
+ const f=fixture(),id=await f.room(),a=await f.join(id),b=await f.join(id,'친구'),path='rooms/'+id;
+ await f.call(path+'/messages',{text:'첫 이야기',clientId:'flight-one'},a);
+ let release,started;const hold=new Promise(r=>release=r),entered=new Promise(r=>started=r);
+ const first=runAutomaticReply(f.env,id,{sleep:async()=>{},fetcher:async()=>{started();await hold;return Response.json({candidates:[{content:{parts:[{text:'첫 이야기에 대한 생각'}]}}]})}});
+ await entered;
+ await f.call(path+'/messages',{text:'그동안 도착한 새 이야기',clientId:'flight-two'},b);
+ release();await first;
+ const before=await f.call(path,undefined,a);assert.equal(before.body.aiPending,false);
+ await runAutomaticReply(f.env,id,{sleep:async()=>{},fetcher:async(url,init)=>{assert.match(init.body,/그동안 도착한 새 이야기/);return Response.json({candidates:[{content:{parts:[{text:'새 이야기도 같이 이어가자'}]}}]})}});
+ const after=await f.call(path,undefined,a);assert.equal(after.body.aiPending,false);assert.equal(after.body.messages.filter(m=>m.role==='ai').length,2);
+});
+test('incremental polling returns only newer messages and keeps a stable cursor',async()=>{
+ const f=fixture(),id=await f.room(),a=await f.join(id),b=await f.join(id,'친구'),path='rooms/'+id;
+ await f.call(path+'/messages',{text:'처음',clientId:'delta-one'},a);
+ const first=await f.call(path,undefined,a);assert.equal(first.body.messages.length,1);
+ await f.call(path+'/messages',{text:'새 메시지',clientId:'delta-two'},b);
+ const next=await f.call(path+'?after='+first.body.cursor,undefined,a);
+ assert.equal(next.body.messages.length,1);assert.equal(next.body.messages[0].text,'새 메시지');
+ const empty=await f.call(path+'?after='+next.body.cursor,undefined,a);
+ assert.equal(empty.body.messages.length,0);assert.equal(empty.body.cursor,next.body.cursor);
+});
+test('the appended migration preserves existing room keys and defaults old rooms to two seats',()=>{
+ const sql=new DatabaseSync(':memory:');
+ sql.exec(readFileSync(new URL('../drizzle/0000_chat.sql',import.meta.url),'utf8').replaceAll('--> statement-breakpoint',''));
+ sql.prepare('INSERT INTO rooms(id,title,password_hash,encrypted_key,created_at) VALUES (?,?,?,?,?)').run('legacy','기존 방','old-hash','encrypted-existing-key',1);
+ sql.exec(readFileSync(new URL('../drizzle/0001_group_chat.sql',import.meta.url),'utf8').replaceAll('--> statement-breakpoint',''));
+ const room=sql.prepare('SELECT * FROM rooms WHERE id=?').get('legacy');
+ assert.equal(room.max_members,2);assert.equal(room.encrypted_key,'encrypted-existing-key');assert.equal(room.password_hash,'old-hash');
+});
+
+test('the background worker drains messages received during generation without a polling client',async()=>{
+ const f=fixture(),id=await f.room(),a=await f.join(id),b=await f.join(id,'친구'),path='rooms/'+id;
+ await f.call(path+'/messages',{text:'먼저 보낸 말',clientId:'drain-one'},a);
+ let calls=0;
+ await runAutomaticReply(f.env,id,{sleep:async()=>{},fetcher:async()=>{
+  calls++;if(calls===1)await f.call(path+'/messages',{text:'생각하는 동안 온 말',clientId:'drain-two'},b);
+  return Response.json({candidates:[{content:{parts:[{text:'생각 '+calls}]}}]});
+ }});
+ assert.equal(calls,2);
+ const row=f.sql.prepare('SELECT ai_cursor,ai_pending_id FROM rooms WHERE id=?').get(id);assert.equal(row.ai_cursor,row.ai_pending_id);
+});
+test('a worker that lost its lease cannot publish a stale reply or advance the cursor',async()=>{
+ const f=fixture(),id=await f.room(),a=await f.join(id),path='rooms/'+id;
+ await f.call(path+'/messages',{text:'대화 시작',clientId:'fence-one'},a);
+ await runAutomaticReply(f.env,id,{sleep:async()=>{},fetcher:async()=>{
+  f.sql.prepare('UPDATE rooms SET ai_lock=?,ai_lock_until=? WHERE id=?').run('replacement-owner',Date.now()+60000,id);
+  return Response.json({candidates:[{content:{parts:[{text:'오래된 작업의 답변'}]}}]});
+ }});
+ const messages=f.sql.prepare("SELECT * FROM messages WHERE room_id=? AND role='ai'").all(id);assert.equal(messages.length,0);
+ const row=f.sql.prepare('SELECT ai_cursor,ai_lock FROM rooms WHERE id=?').get(id);assert.equal(row.ai_cursor,0);assert.equal(row.ai_lock,'replacement-owner');
+});
+
+
+test('room links use the room name and resolve to the same password-protected room',async()=>{
+ const f=fixture();
+ const created=await f.call('setup',{title:'주말 수다방!',password:'password123',key:KEY,freeConfirmed:true,maxMembers:4},null,'test-owner-secret');
+ assert.equal(created.status,200);assert.match(decodeURIComponent(created.body.path),/^\/rooms\/주말-수다방-[a-f0-9]{12}$/);
+ const slug=created.body.path.slice('/rooms/'.length);
+ const resolved=await f.call('resolve/'+slug);assert.equal(resolved.status,200);assert.equal(resolved.body.room,created.body.room);
+ assert.equal((await f.call('rooms/'+resolved.body.room)).status,401);
+ const cookie=await f.join(created.body.room);const room=await f.call('rooms/'+created.body.room,undefined,cookie);assert.equal(room.body.path,created.body.path);
+});
+test('duplicate room names get distinct links and old query-style room IDs still work',async()=>{
+ const f=fixture(),one=await f.room(),two=await f.room(),cookie=await f.join(one);
+ const a=await f.call('rooms/'+one,undefined,cookie);const bCookie=await f.join(two);const b=await f.call('rooms/'+two,undefined,bCookie);
+ assert.notEqual(a.body.path,b.body.path);
 });
 

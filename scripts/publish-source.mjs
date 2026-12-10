@@ -12,7 +12,7 @@ const server=net.createServer(socket=>{
   if(request.nonce!==nonce){socket.destroy();return}
   socket.end('accepted');server.close();clearTimeout(timer);
   const child=spawn(process.execPath,['C:/Users/user/.codex/plugins/cache/openai-curated-remote/sites/1.2.5/scripts/site-workflow.mjs','--project-id','appgprj_6b1a5281d7e481919989f46b3a8aa98c'],{cwd:process.cwd(),stdio:['pipe','inherit','inherit'],windowsHide:true});
-  child.stdin.end(JSON.stringify({credential:request.credential,commands:[],archivePath:'C:/Users/user/gemini-friends-chat/outputs/gemini-chat.tar.gz'})+'\n');
+  child.stdin.end(JSON.stringify({credential:request.credential,commands:[],...(request.mode==='open'?{}:{archivePath:'C:/Users/user/gemini-friends-chat/outputs/gemini-chat.tar.gz'}),...(request.source?{source:request.source}:{})})+'\n');
   child.on('exit',code=>process.exit(code||0));
  });
 });
