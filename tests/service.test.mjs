@@ -6,7 +6,7 @@ import {handleChat} from '../lib/chat-service.mjs';
 import {runAutomaticReply} from '../lib/automatic-reply.mjs';
 const KEY='AIza'+'a'.repeat(32);
 function fixture(){
- const sql=new DatabaseSync(':memory:');for(const file of ['0000_chat.sql','0001_group_chat.sql'])sql.exec(readFileSync(new URL('../drizzle/'+file,import.meta.url),'utf8').replaceAll('--> statement-breakpoint',''));
+ const sql=new DatabaseSync(':memory:');for(const file of ['0000_chat.sql','0001_group_chat.sql','0002_admin_identity.sql'])sql.exec(readFileSync(new URL('../drizzle/'+file,import.meta.url),'utf8').replaceAll('--> statement-breakpoint',''));
  const wrap=(query,args=[])=>({bind(...a){return wrap(query,a)},async first(){return sql.prepare(query).get(...args)||null},async all(){return {results:sql.prepare(query).all(...args)}},async run(){const r=sql.prepare(query).run(...args);return {meta:{changes:Number(r.changes)}}}});
  const DB={prepare:query=>wrap(query),async batch(items){sql.exec('BEGIN');try{const r=[];for(const item of items)r.push(await item.run());sql.exec('COMMIT');return r}catch(e){sql.exec('ROLLBACK');throw e}}};
  const env={DB,OWNER_SETUP_TOKEN:'test-owner-secret',CONFIG_ENCRYPTION_KEY:'test-encryption-secret',OWNER_EMAIL:'owner@example.test'};
@@ -207,3 +207,23 @@ test('a different account or email header without authenticated ID cannot create
  const f=fixture();const data={title:'방',password:'password123',key:KEY,freeConfirmed:true};
  for(const identity of [{'oai-authenticated-user-id':'other','oai-authenticated-user-email':'other@example.test'},{'oai-authenticated-user-email':'owner@example.test'}]){const r=await f.call('setup',data,undefined,undefined,undefined,identity);assert.equal(r.status,403);}
 });
+
+test('one-time owner proof binds the actual site identity even when contact emails differ',async()=>{
+ const f=fixture(),identity={'oai-authenticated-user-id':'site-scoped-real-owner','oai-authenticated-user-email':'relay@example.test'};
+ const link=await f.call('admin/link',{},undefined,'test-owner-secret',undefined,identity);
+ assert.equal(link.status,200);
+ f.env.OWNER_EMAIL='changed-contact@example.test';
+ const made=await f.call('setup',{title:'연결된 관리자',password:'password123',key:KEY,freeConfirmed:true},undefined,undefined,undefined,identity);
+ assert.equal(made.status,200);
+ const spoof=await f.call('setup',{title:'다른 사용자',password:'password123',key:KEY,freeConfirmed:true},undefined,undefined,undefined,{'oai-authenticated-user-id':'different-site-user','oai-authenticated-user-email':'changed-contact@example.test'});
+ assert.equal(spoof.status,403);
+});
+test('linking requires both owner proof and a signed-in identity and cannot replace a bound owner',async()=>{
+ const f=fixture(),identity={'oai-authenticated-user-id':'real-owner','oai-authenticated-user-email':'owner-relay@example.test'};
+ assert.equal((await f.call('admin/link',{},undefined,undefined,undefined,identity)).status,403);
+ assert.equal((await f.call('admin/link',{},undefined,'test-owner-secret')).status,401);
+ assert.equal((await f.call('admin/link',{},undefined,'test-owner-secret',undefined,identity)).status,200);
+ assert.equal((await f.call('admin/link',{},undefined,'test-owner-secret',undefined,identity)).status,200);
+ assert.equal((await f.call('admin/link',{},undefined,'test-owner-secret',undefined,{'oai-authenticated-user-id':'someone-else','oai-authenticated-user-email':'other@example.test'})).status,409);
+});
+

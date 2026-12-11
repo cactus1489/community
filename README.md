@@ -17,3 +17,6 @@ Automatic Gemini work is scheduled with Worker ExecutionContext.waitUntil. A 28-
 
 ## Convenient administrator entry
 Open /admin, or use the Administrator button on the landing page. Sites native ChatGPT sign-in preserves the browser sign-in session; the signed-in user must have both a platform identity ID and the owner email configured in the OWNER_EMAIL runtime secret. Other ChatGPT accounts are rejected by the room-creation API. No owner token is stored in browser storage or needed in the URL. Legacy setup links remain accepted for recovery. /admin is dynamically rendered and sign-in/sign-out use the platform helper routes.
+
+## Owner identity repair
+The owner policy contact email can differ from native sign-in identity email. A one-time /admin#setup=OWNER_PROOF link binds the currently authenticated site-scoped user ID in admin_identity. /api/admin/link requires the private proof plus a native ID, is idempotent for that ID, and cannot overwrite another ID. Once linked, /admin and room creation authorize by stored ID regardless of contact email. The recovery proof is sent by HTTPS Authorization header, cleared from the URL, and never placed in browser storage or OAuth query strings. The owner must already be signed in when opening the repair link.

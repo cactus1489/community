@@ -16,6 +16,7 @@ export default function Home({adminStatus,adminSignInPath,adminSignOutPath}:Admi
  const[roomId,setRoomId]=useState(""),[owner,setOwner]=useState(adminStatus==="owner"?"session":""),[ready,setReady]=useState(false),[room,setRoom]=useState<Room|null>(null),[error,setError]=useState(""),[notice,setNotice]=useState("");
  const[nickname,setNickname]=useState(""),[password,setPassword]=useState(""),[key,setKey]=useState(""),[title,setTitle]=useState("우리의 수다방"),[free,setFree]=useState(false);
  const[maxMembers,setMaxMembers]=useState(2);
+ const[linking,setLinking]=useState(false);
  const[busy,setBusy]=useState(false),[draft,setDraft]=useState(""),[link,setLink]=useState(""),[checking,setChecking]=useState(true),[connected,setConnected]=useState(true),[outbox,setOutbox]=useState<Pending[]>([]);
  const bottom=useRef<HTMLDivElement>(null),composer=useRef<HTMLTextAreaElement>(null),lastMessages=useRef(""),latestCursor=useRef(0),inFlight=useRef(new Set<string>());
  function acceptSnapshot(snapshot:Room){
@@ -25,7 +26,7 @@ export default function Home({adminStatus,adminSignInPath,adminSignOutPath}:Admi
   setOutbox(current=>current.filter(m=>!ids.has(m.client_id)));
   setConnected(true);
  }
- useEffect(()=>{let cancelled=false;void(async()=>{const u=new URL(location.href);setOwner(new URLSearchParams(u.hash.slice(1)).get("setup")||(adminStatus==="owner"?"session":""));if(u.hash)history.replaceState(null,"",u.pathname+u.search);let id=u.searchParams.get("room")||"";const slug=u.pathname.match(/^\/rooms\/([^/]+)\/?$/)?.[1];if(!id&&slug){try{const resolved=await api<{room:string}>("resolve/"+slug);id=resolved.room;}catch(e){if(!cancelled)setError((e as Error).message);}}if(!cancelled){setRoomId(id);setReady(true);}})();return()=>{cancelled=true;};},[]);
+ useEffect(()=>{let cancelled=false;void(async()=>{const u=new URL(location.href);const recoveryToken=new URLSearchParams(u.hash.slice(1)).get("setup");if(recoveryToken&&u.pathname==="/admin"){setLinking(true);try{await api("admin/link",{},recoveryToken);if(!cancelled){setOwner("session");setNotice("관리자 계정을 연결했어요. 다음부터는 /admin으로 바로 들어오세요.");}}catch(e){if(!cancelled){setOwner("");setError((e as Error).message);}}finally{if(!cancelled)setLinking(false);}}else{setOwner(recoveryToken||(adminStatus==="owner"?"session":""));}if(u.hash)history.replaceState(null,"",u.pathname+u.search);let id=u.searchParams.get("room")||"";const slug=u.pathname.match(/^\/rooms\/([^/]+)\/?$/)?.[1];if(!id&&slug){try{const resolved=await api<{room:string}>("resolve/"+slug);id=resolved.room;}catch(e){if(!cancelled)setError((e as Error).message);}}if(!cancelled){setRoomId(id);setReady(true);}})();return()=>{cancelled=true;};},[]);
  useEffect(()=>{
   if(!ready||!roomId){setChecking(false);return;}
   let cancelled=false,refreshing=false;
@@ -87,9 +88,9 @@ export default function Home({adminStatus,adminSignInPath,adminSignOutPath}:Admi
  async function copy(value:string){try{await navigator.clipboard.writeText(value);setNotice("초대 링크를 복사했어요. 카톡으로 보내 주세요.");}catch{setNotice("주소를 길게 눌러 복사해 주세요.");}}
  async function leave(){try{await api("rooms/"+roomId+"/leave",{});setRoom(null);setOutbox([]);latestCursor.current=0;setNotice("채팅방에서 나왔어요.");}catch(e){setError((e as Error).message);}}
  const displayed:Msg[]=room?visibleMessages(room.messages,outbox):[];
- if(!ready||checking)return <main className="loading"><Brand/><p>대화할 자리를 준비하고 있어요…</p></main>;
+ if(!ready||checking||linking)return <main className="loading"><Brand/><p>{linking?"관리자 계정을 연결하고 있어요…":"대화할 자리를 준비하고 있어요…"}</p></main>;
  return <div className={room?"app-shell":"welcome-shell"}>
- <header className="site-header"><Brand/><div className="header-actions"><span className="header-note"><LockKeyhole size={14}/> 우리만의 작은 대화 공간</span>{adminStatus==="owner"?<a className="admin-entry" href={adminSignOutPath} target="_top">관리자 로그아웃</a>:<a className="admin-entry" href="/admin"><LockKeyhole size={14}/> 관리자</a>}</div></header>
+ <header className="site-header"><Brand/><div className="header-actions"><span className="header-note"><LockKeyhole size={14}/> 우리만의 작은 대화 공간</span>{owner==="session"?<a className="admin-entry" href={adminSignOutPath} target="_top">관리자 로그아웃</a>:<a className="admin-entry" href="/admin"><LockKeyhole size={14}/> 관리자</a>}</div></header>
  {error&&!roomId&&!owner&&<div className="entry-error" role="alert">{error}</div>}
  {notice&&<div className="toast" role="status"><Check size={17}/>{notice}</div>}
  {room?<main className="chat-layout">
