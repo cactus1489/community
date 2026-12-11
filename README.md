@@ -14,3 +14,6 @@ Tests: node --test tests/*.test.mjs (integration tests use Node's experimental s
 Build: node scripts/build-with-runtime.mjs.
 
 Automatic Gemini work is scheduled with Worker ExecutionContext.waitUntil. A 28-second room lease and conversation cursor suppress duplicates; a trailing 800ms pause (at most 2.4 seconds) groups bursts, followed by a provider timeout of 20 seconds. New messages during an AI reply stay pending for the next turn. App free-tier protection remains 3 requests/minute and 30/day UTC.
+
+## Convenient administrator entry
+Open /admin, or use the Administrator button on the landing page. Sites native ChatGPT sign-in preserves the browser sign-in session; the signed-in user must have both a platform identity ID and the owner email configured in the OWNER_EMAIL runtime secret. Other ChatGPT accounts are rejected by the room-creation API. No owner token is stored in browser storage or needed in the URL. Legacy setup links remain accepted for recovery. /admin is dynamically rendered and sign-in/sign-out use the platform helper routes.

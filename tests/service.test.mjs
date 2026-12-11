@@ -9,9 +9,9 @@ function fixture(){
  const sql=new DatabaseSync(':memory:');for(const file of ['0000_chat.sql','0001_group_chat.sql'])sql.exec(readFileSync(new URL('../drizzle/'+file,import.meta.url),'utf8').replaceAll('--> statement-breakpoint',''));
  const wrap=(query,args=[])=>({bind(...a){return wrap(query,a)},async first(){return sql.prepare(query).get(...args)||null},async all(){return {results:sql.prepare(query).all(...args)}},async run(){const r=sql.prepare(query).run(...args);return {meta:{changes:Number(r.changes)}}}});
  const DB={prepare:query=>wrap(query),async batch(items){sql.exec('BEGIN');try{const r=[];for(const item of items)r.push(await item.run());sql.exec('COMMIT');return r}catch(e){sql.exec('ROLLBACK');throw e}}};
- const env={DB,OWNER_SETUP_TOKEN:'test-owner-secret',CONFIG_ENCRYPTION_KEY:'test-encryption-secret'};
- async function call(path,data,cookie,owner,execution){
-  const req=new Request('https://chat.test/api/'+path,{method:data===undefined?'GET':'POST',headers:{'Content-Type':'application/json',Origin:'https://chat.test',...(cookie?{Cookie:cookie}:{}),...(owner?{Authorization:'Bearer '+owner}:{})},...(data===undefined?{}:{body:JSON.stringify(data)})});
+ const env={DB,OWNER_SETUP_TOKEN:'test-owner-secret',CONFIG_ENCRYPTION_KEY:'test-encryption-secret',OWNER_EMAIL:'owner@example.test'};
+ async function call(path,data,cookie,owner,execution,identity={}){
+  const req=new Request('https://chat.test/api/'+path,{method:data===undefined?'GET':'POST',headers:{'Content-Type':'application/json',Origin:'https://chat.test',...identity,...(cookie?{Cookie:cookie}:{}),...(owner?{Authorization:'Bearer '+owner}:{})},...(data===undefined?{}:{body:JSON.stringify(data)})});
   const res=await handleChat(req,env,path.split('?')[0],execution);return {status:res.status,body:await res.json(),cookie:res.headers.get('set-cookie')?.split(';')[0]};
  }
  async function room(maxMembers=2){const r=await call('setup',{title:'테스트 방',password:'password123',key:KEY,freeConfirmed:true,maxMembers},null,'test-owner-secret');assert.equal(r.status,200);return r.body.room}
@@ -197,3 +197,13 @@ test('duplicate room names get distinct links and old query-style room IDs still
  assert.notEqual(a.body.path,b.body.path);
 });
 
+
+test('the signed-in site owner creates rooms without a secret URL',async()=>{
+ const f=fixture();const data={title:'일반 관리자 페이지',password:'password123',key:KEY,freeConfirmed:true};
+ const result=await f.call('setup',data,undefined,undefined,undefined,{'oai-authenticated-user-id':'trusted-owner','oai-authenticated-user-email':'OWNER@example.test'});
+ assert.equal(result.status,200);assert.ok(result.body.room);
+});
+test('a different account or email header without authenticated ID cannot create rooms',async()=>{
+ const f=fixture();const data={title:'방',password:'password123',key:KEY,freeConfirmed:true};
+ for(const identity of [{'oai-authenticated-user-id':'other','oai-authenticated-user-email':'other@example.test'},{'oai-authenticated-user-email':'owner@example.test'}]){const r=await f.call('setup',data,undefined,undefined,undefined,identity);assert.equal(r.status,403);}
+});
